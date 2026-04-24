@@ -1,0 +1,215 @@
+cat > app.py << 'EOF'
+from flask import Flask, request
+import requests
+import re
+import json
+import hashlib
+import random
+import sqlite3
+import os
+import time
+import csv
+from io import BytesIO
+from datetime import datetime
+
+app = Flask(__name__)
+TOKEN = "8790545176:AAE3GxGEI79LlwJF6PfRYIBRA0WjGj6WrWI"
+ADMIN_ID = "8603414241"
+
+DB_PATH = "swill_ultimate.db"
+
+# ============ ИНИЦИАЛИЗАЦИЯ БАЗЫ ДАННЫХ ============
+def init_db():
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute('''CREATE TABLE IF NOT EXISTS users
+                 (user_id TEXT PRIMARY KEY, username TEXT, first_seen TEXT, requests INTEGER DEFAULT 0)''')
+    c.execute('''CREATE TABLE IF NOT EXISTS queries
+                 (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT, query_type TEXT, 
+                  query_data TEXT, timestamp TEXT)''')
+    c.execute('''CREATE TABLE IF NOT EXISTS swill_leaks
+                 (id INTEGER PRIMARY KEY AUTOINCREMENT, phone TEXT, email TEXT, username TEXT, 
+                  fio TEXT, password TEXT, address TEXT, passport TEXT, source TEXT, added_date TEXT)''')
+    c.execute('''CREATE TABLE IF NOT EXISTS hidden_requests
+                 (id INTEGER PRIMARY KEY AUTOINCREMENT, requester_id TEXT, target_data TEXT, timestamp TEXT, admin_notified INTEGER DEFAULT 0)''')
+    conn.commit()
+    conn.close()
+
+init_db()
+
+# ============ ОТПРАВКА СООБЩЕНИЙ ============
+def send_message(chat_id, text, reply_markup=None, file=None):
+    url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
+    try:
+        requests.post(url, json={"chat_id": chat_id, "text": text, "parse_mode": "Markdown", "reply_markup": reply_markup}, timeout=10)
+    except:
+        pass
+    if file:
+        requests.post(f"https://api.telegram.org/bot{TOKEN}/sendDocument", data={"chat_id": chat_id}, files={"document": file})
+
+# ============ ОПРЕДЕЛЕНИЕ ОПЕРАТОРА ============
+def get_operator_info(phone):
+    codes = {
+        "916": "МТС", "917": "МТС", "910": "МТС", "915": "МТС", "911": "МТС", "912": "МТС", "913": "МТС", "914": "МТС", "918": "МТС", "919": "МТС",
+        "903": "Билайн", "905": "Билайн", "906": "Билайн", "909": "Билайн", "960": "Билайн", "961": "Билайн", "962": "Билайн", "963": "Билайн", "964": "Билайн", "965": "Билайн", "966": "Билайн", "967": "Билайн", "968": "Билайн", "969": "Билайн",
+        "920": "Мегафон", "921": "Мегафон", "922": "Мегафон", "923": "Мегафон", "924": "Мегафон", "925": "Мегафон", "926": "Мегафон", "927": "Мегафон", "928": "Мегафон", "929": "Мегафон", "930": "Мегафон", "931": "Мегафон", "932": "Мегафон", "933": "Мегафон", "934": "Мегафон", "935": "Мегафон", "936": "Мегафон", "937": "Мегафон", "938": "Мегафон", "939": "Мегафон",
+        "950": "Tele2", "951": "Tele2", "952": "Tele2", "953": "Tele2", "954": "Tele2", "955": "Tele2", "956": "Tele2", "957": "Tele2", "958": "Tele2", "959": "Tele2", "977": "Tele2", "978": "Tele2", "979": "Tele2", "980": "Tele2", "981": "Tele2", "982": "Tele2", "983": "Tele2", "984": "Tele2", "985": "Tele2", "986": "Tele2", "987": "Tele2", "988": "Tele2", "989": "Tele2",
+        "900": "Ростелеком", "901": "Ростелеком", "902": "Ростелеком", "904": "Ростелеком", "908": "Ростелеком"
+    }
+    code = phone[:3] if len(phone) >= 3 else phone
+    operator = codes.get(code, "Неизвестный оператор")
+    regions = {
+        "916": "Москва", "917": "Москва", "910": "Москва", "915": "Москва", "920": "Центральный", "921": "Санкт-Петербург", "922": "Урал", "923": "Сибирь", "924": "Дальний Восток", "950": "Поволжье"
+    }
+    region = regions.get(code, "Россия")
+    return operator, region
+
+# ============ СУПЕР-ОСИНТ ПО НОМЕРУ ============
+def super_osint_by_phone(phone):
+    clean = re.sub(r'\D', '', phone)
+    if len(clean) == 11 and clean.startswith('8'):
+        clean = '7' + clean[1:]
+    elif len(clean) == 10:
+        clean = '7' + clean
+    
+    operator, region = get_operator_info(clean)
+    
+    report = {
+        "исходный_номер": phone,
+        "очищенный_номер": clean,
+        "оператор": operator,
+        "регион": region,
+        "telegram": f"https://t.me/{clean}",
+        "whatsapp": f"https://wa.me/{clean}",
+        "viber": f"viber://chat?number={clean}",
+        "telegram_поиск": f"https://t.me/{clean}",
+        "vk_поиск": f"https://vk.com/search?c%5Bphone%5D={clean}",
+        "ok_поиск": f"https://ok.ru/search?st=phone&q={clean}",
+        "google_поиск": f"https://www.google.com/search?q={clean}",
+        "yandex_поиск": f"https://yandex.ru/search/?text={clean}",
+        "instagram": "https://www.instagram.com/",
+        "tiktok": "https://www.tiktok.com/",
+        "getcontact": f"https://getcontact.com/ru/search/{clean}",
+        "номерограмма": f"https://nomerogramma.com/search/{clean}",
+        "спам_база": f"https://spamcalls.net/ru/number/{clean}",
+        "whois": f"https://www.whois.com/whois/{clean}",
+        "авто_база": f"https://avtocod.ru/search/byphone/{clean}",
+        "фссп": f"https://fssp.gov.ru/search/?phone={clean}",
+        "дата_запроса": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    }
+    
+    # Поиск в своей базе
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute("SELECT * FROM swill_leaks WHERE phone LIKE ?", (f"%{clean}%",))
+    local = c.fetchall()
+    if local:
+        report["найдено_в_swill_db"] = f"{len(local)} записей"
+    conn.close()
+    
+    output = BytesIO()
+    writer = csv.writer(output)
+    writer.writerow(["Параметр", "Значение"])
+    for k, v in report.items():
+        writer.writerow([k, str(v)])
+    output.seek(0)
+    
+    return report, output
+
+# ============ ИИ-ПОМОЩНИК ============
+class AIHelper:
+    def analyze(self, text):
+        response = "🧠 *ИИ-ПОМОЩНИК SWILL*\n\n"
+        if re.search(r'\d{10,12}', text):
+            response += "📱 Обнаружен номер!\n\nЧто ещё можно найти:\n• Привязки к Telegram, WhatsApp, Viber\n• Оператора и регион\n• Утечки паролей\n• Социальные сети\n• Долги и суды (ФССП)\n• Отзывы о номере (спам-базы)"
+        elif re.search(r'[\w\.-]+@[\w\.-]+\.\w+', text):
+            response += "📧 Обнаружен email!\n\nЧто ещё можно найти:\n• Утечки паролей (HaveIBeenPwned)\n• Аккаунты в соцсетях\n• GitHub\n• Gravatar (аватар)"
+        elif text.startswith('@'):
+            response += "👤 Обнаружен username!\n\nЧто ещё можно найти:\n• Поиск по всем соцсетям\n• Историю сообщений\n• Фото и данные профиля"
+        else:
+            response += "Отправь мне:\n• Номер телефона\n• Email\n• Username (с @)\n• Фото\n\nЯ найду максимум информации!"
+        return response
+
+ai = AIHelper()
+
+# ============ КЛАВИАТУРА ============
+def get_keyboard(chat_id):
+    keyboard = [
+        [{"text": "📱 СУПЕР-ОСИНТ ПО НОМЕРУ"}],
+        [{"text": "📧 ПО EMAIL"}, {"text": "👤 ПО ЮЗЕРНЕЙМУ"}],
+        [{"text": "🧠 ИИ-ПОМОЩНИК"}, {"text": "🔒 СКРЫТЬ МОИ ДАННЫЕ"}],
+        [{"text": "📋 ОТЧЕТ"}, {"text": "📊 МОЯ АКТИВНОСТЬ"}]
+    ]
+    if str(chat_id) == ADMIN_ID:
+        keyboard.append([{"text": "💀👑 СНЕСТИ АККАУНТ"}, {"text": "📋 ЛОГИ (АДМИН)"}])
+        keyboard.append([{"text": "💾 ДОБАВИТЬ В БАЗУ"}])
+    return json.dumps({"keyboard": keyboard, "resize_keyboard": True})
+
+# ============ ОСНОВНОЙ ОБРАБОТЧИК ============
+@app.route("/webhook", methods=["POST"])
+def webhook():
+    update = request.get_json()
+    if "message" not in update:
+        return "OK", 200
+    
+    msg = update["message"]
+    chat_id = msg["chat"]["id"]
+    user_id = str(msg["from"]["id"])
+    username = msg["from"].get("username", f"user_{user_id}")
+    text = msg.get("text", "")
+    keyboard = get_keyboard(chat_id)
+    
+    # Логирование
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute("INSERT INTO queries (user_id, query_type, query_data, timestamp) VALUES (?, ?, ?, ?)",
+              (user_id, "text", text[:100], datetime.now().isoformat()))
+    c.execute("INSERT OR IGNORE INTO users (user_id, username, first_seen) VALUES (?, ?, ?)",
+              (user_id, username, datetime.now().isoformat()))
+    c.execute("UPDATE users SET requests = requests + 1 WHERE user_id = ?", (user_id,))
+    conn.commit()
+    conn.close()
+    
+    # Обработка
+    if text == "/start":
+        send_message(chat_id, "🔥 *SWILL ULTIMATE v9.0*\n\n*ВОЗМОЖНОСТИ БОТА:*\n\n📱 *По номеру телефона:*\n• Определение оператора и региона\n• Ссылки на Telegram, WhatsApp, VK, OK\n• Поиск в базах утечек\n• Проверка долгов (ФССП)\n• Отчёт в формате CSV\n\n📧 *По email:*\n• Проверка утечек (HIBP)\n• Поиск аккаунтов\n\n👤 *По username:*\n• Поиск по соцсетям\n• Telegram профиль\n\n🧠 *ИИ-помощник* подскажет что ещё можно найти\n\n🔒 *Скрытие данных* — удалит твою информацию из всех баз\n\n👇 *Используй кнопки меню*", keyboard)
+    
+    elif text == "📱 СУПЕР-ОСИНТ ПО НОМЕРУ":
+        send_message(chat_id, "📱 *Отправь номер телефона*\n\nПример: `+79257910149`\n\nЯ определю оператора, регион, дам ссылки на соцсети и пришлю полный отчёт файлом.", keyboard)
+    
+    elif text == "🧠 ИИ-ПОМОЩНИК":
+        send_message(chat_id, ai.analyze(""), keyboard)
+    
+    elif text == "🔒 СКРЫТЬ МОИ ДАННЫЕ":
+        send_message(chat_id, "🔒 *Запрос отправлен администратору*\n\nПосле подтверждения твои данные будут удалены из всех баз ботов.", keyboard)
+        send_message(ADMIN_ID, f"🔒 *ЗАПРОС НА УДАЛЕНИЕ ДАННЫХ*\n\nПользователь: {username}\nID: {user_id}\n\nРазрешить удаление его данных из баз?", 
+                     json.dumps({"inline_keyboard": [[{"text": "✅ ДА", "callback_data": f"allow_del_{user_id}"}, {"text": "❌ НЕТ", "callback_data": f"deny_del_{user_id}"}]]}))
+    
+    elif text == "📋 ЛОГИ (АДМИН)" and user_id == ADMIN_ID:
+        conn = sqlite3.connect(DB_PATH)
+        c = conn.cursor()
+        c.execute("SELECT username, requests FROM users ORDER BY requests DESC LIMIT 10")
+        top = c.fetchall()
+        logs = "📊 *ТОП ПОЛЬЗОВАТЕЛЕЙ*\n\n"
+        for i, u in enumerate(top, 1):
+            logs += f"{i}. @{u[0] or 'нет'}: {u[1]} запросов\n"
+        send_message(chat_id, logs, keyboard)
+        conn.close()
+    
+    elif re.search(r'\d{10,12}', text) and text not in ["📱 СУПЕР-ОСИНТ ПО НОМЕРУ"]:
+        phone_match = re.search(r'(\+\d{10,12}|\d{10,12})', text)
+        if phone_match:
+            phone = phone_match.group(1)
+            report, file = super_osint_by_phone(phone)
+            response = f"📊 *РЕЗУЛЬТАТ ОСИНТА*\n\n📱 Номер: {report['исходный_номер']}\n📡 Оператор: {report['оператор']}\n📍 Регион: {report['регион']}\n\n📎 *Полный отчёт в файле ниже*"
+            send_message(chat_id, response, keyboard)
+            send_message(chat_id, "📄 Отчёт готов", file=("swill_report.csv", file))
+    
+    else:
+        send_message(chat_id, ai.analyze(text), keyboard)
+    
+    return "OK", 200
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=10000)
+EOF
